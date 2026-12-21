@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,10 +13,12 @@ import { createServer } from '../src/server.ts';
 import { Harness, deadEndsFor } from '../src/harness/harness.ts';
 import { Session } from '../src/harness/session.ts';
 import { detectState } from '../src/harness/state.ts';
-import { chunksFor, needleOf, squash, profileFor, writeClaudeStateHooks, STATE_HOOK, type VendorProfile } from '../src/harness/vendors.ts';
+import { chunksFor, needleOf, squash, profileFor, writeClaudeStateHooks, claudeHooksFile, STATE_HOOK, type VendorProfile } from '../src/harness/vendors.ts';
 import { mapEvent } from '../src/harness/state-hook.ts';
 import { Outbox, isNetworkError } from '../src/harness/outbox.ts';
 import { installSkill, WEFT_SKILL } from '../src/harness/skill.ts';
+import { pickSlot, releaseSlot, slotPaths } from '../src/harness/slots.ts';
+process.env.WEFT_WORK_ROOT ||= mkdtempSync(path.join(tmpdir(), 'weft-work-'));
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FLAKY = path.join(here, 'fixtures', 'flaky-agent.ts');
@@ -233,4 +235,29 @@ test('cleanup: every live session is tracked and killAllSessions ends them (Ctrl
   killAllSessions();
   await waitFor(() => a.exited !== undefined && b.exited !== undefined, 5000, 'both exited');
   assert.equal(liveSessions.size, 0);
+});
+
+test('worktrees live in fixed slot folders: reused for the same branch, freed only when clean', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'weft-slots-')); const repo = mkRepo();
+  const a = pickSlot(repo, 'knots/me/a', root, 2, new Set());
+  assert.equal(a.dir, slotPaths(root, 2)[0]); assert.equal(a.existing, false);
+  git(repo, 'worktree', 'add', '-b', 'knots/me/a', a.dir);
+  assert.deepEqual(pickSlot(repo, 'knots/me/a', root, 2, new Set()), { dir: a.dir, existing: true });
+  const b = pickSlot(repo, 'knots/me/b', root, 2, new Set()); assert.equal(b.dir, slotPaths(root, 2)[1]);
+  git(repo, 'worktree', 'add', '-b', 'knots/me/b', b.dir);
+  assert.throws(() => pickSlot(repo, 'knots/me/c', root, 2, new Set()), /slots .* are in use/);
+  writeFileSync(path.join(b.dir, 'wip.txt'), 'not committed');
+  assert.equal(releaseSlot(b.dir), false, 'uncommitted work keeps the slot');
+  assert.equal(releaseSlot(a.dir), true);
+  assert.ok(existsSync(a.dir) && readdirSync(a.dir).length === 0, 'slot folder stays, empty, so trust survives');
+  assert.ok(git(repo, 'branch', '--list', 'knots/me/a').includes('knots/me/a'), 'branch and commits kept');
+});
+
+test('Claude state hooks ride in a --settings file outside the worktree', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'weft-root-'));
+  const args = profileFor('claude').launchArgs!({ node: process.execPath, hook: STATE_HOOK, workRoot: root });
+  assert.equal(args[0], '--settings'); assert.ok(args[1].startsWith(root));
+  const j = JSON.parse(readFileSync(args[1], 'utf8'));
+  for (const ev of ['SessionStart', 'UserPromptSubmit', 'Stop', 'Notification']) assert.match(j.hooks[ev][0].hooks[0].command, new RegExp(`claude ${ev}$`));
+  assert.equal(profileFor('claude').prepare, undefined, 'nothing written into the worktree');
 });

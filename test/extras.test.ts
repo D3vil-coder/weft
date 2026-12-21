@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Harness } from '../src/harness/harness.ts';
 import { createHarnessServer } from '../src/harness/server.ts';
+import { mkdtempSync as __mk } from 'node:fs'; import { tmpdir as __tmp } from 'node:os'; import { join as __join } from 'node:path';
+process.env.WEFT_WORK_ROOT ||= __mk(__join(__tmp(), 'weft-work-'));
 
 test('settings, GitHub connect, MCP registry, custom agents, security headers, health', async () => {
   const gh = http.createServer((req, res) => { const ok = req.headers.authorization === 'Bearer ghp_abcdefghijklmnopqrstuvwx'; res.setHeader('x-oauth-scopes', 'repo'); res.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' });

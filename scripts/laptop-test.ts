@@ -5,8 +5,8 @@
 //   node scripts/laptop-test.ts --team claude,opencode  # also the two-agent relay flow (brief, commit, unblock)
 // When an agent shows a dialog (trust this folder, allow a file write), the script asks YOU here; Enter answers yes.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import type { AddressInfo } from 'node:net';
@@ -15,21 +15,28 @@ import { CATALOG, resolveBinary } from '../src/harness/catalog.ts';
 import { stripAnsi } from '../src/harness/state.ts';
 import { ptyAvailable } from '../src/harness/term.ts';
 import { skillTarget } from '../src/harness/skill.ts';
+import { ensureSlots, slotPaths } from '../src/harness/slots.ts';
 import { killAllSessions, type Session } from '../src/harness/session.ts';
 
 installCrashGuards(m => console.error(m));
 const argv = process.argv.slice(2);
 const opt = (k: string, d = '') => { const i = argv.indexOf('--' + k); return i >= 0 ? (argv[i + 1] || '') : d; };
 const TEAM = opt('team', '');
-// --team a,b alone tests just those two agents; --agents picks the solo list explicitly
+// Default: every one of the five CLIs that is installed, then the team flow with the first two that passed solo.
+// --agents picks the solo list; --team a,b picks the team pair (and, without --agents, tests just those two).
 const AGENTS = [...new Set(opt('agents', TEAM || 'claude,codex,opencode,kilo,hermes').split(',').map(s => s.trim()).filter(Boolean))];
+// All worktrees go in fixed slot folders under one root that you trusted once (docs/trust-once.md). Never %TEMP%.
+const ROOT = path.resolve(process.env.WEFT_WORK_ROOT || (process.platform === 'win32' ? 'C:\\Ansh\\AI\\KNOTS\\weft-work' : path.join(os.homedir(), 'weft-work')));
+process.env.WEFT_WORK_ROOT = ROOT;
+const RUN = path.join(ROOT, '.runs', new Date().toISOString().replace(/[:.]/g, '-'));
+const runRepos: string[] = [];
 const TIMEOUT = +(opt('timeout', '240')) * 1000;
 // Dialogs (trust folder, update now, allow a write) are only ever answered by a person at this console.
 const INTERACTIVE = !!process.stdin.isTTY && !argv.includes('--no-prompt');
 const OUT = path.resolve(opt('out', 'weft-laptop-report.json'));
 const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.email=weft@test', '-c', 'user.name=weft-test', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-function mkRepo(tag: string) { const d = mkdtempSync(path.join(tmpdir(), `weft-lt-${tag}-`)); const r = path.join(d, 'app'); mkdirSync(r); git(r, 'init', '-q', '-b', 'main'); writeFileSync(path.join(r, 'README.md'), '# weft laptop test\n'); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'init'); return r; }
+function mkRepo(tag: string) { const r = path.join(RUN, tag, 'app'); mkdirSync(r, { recursive: true }); runRepos.push(r); git(r, 'init', '-q', '-b', 'main'); writeFileSync(path.join(r, 'README.md'), '# weft laptop test\n'); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'init'); return r; }
 const rl = INTERACTIVE ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
 let rlClosed = !rl; rl?.on('close', () => { rlClosed = true; });
 const ask = (q: string) => new Promise<string>(res => { if (!rl || rlClosed) return res('skip'); try { rl.question(q, a => res(a.trim())); } catch { res('skip'); } });
@@ -40,7 +47,7 @@ const TASK2 = 'Append a second line with exactly the text second-ok to weft-chec
 
 interface Step { name: string; ok: boolean; ms?: number; note?: string; }
 const report: any = { started: new Date().toISOString(), platform: process.platform, node: process.version, pty: ptyAvailable(), interactive: INTERACTIVE, args: argv, agents: [] as any[], team: null as any };
-const summary = () => report.agents.map((a: any) => `${a.kind}: ${a.steps.filter((s: Step) => s.ok).length}/${a.steps.length} passed${a.stoppedAt ? ' (stopped: ' + a.stoppedAt + ')' : ''}`).concat(report.team ? [`team: ${report.team.steps.filter((s: Step) => s.ok).length}/${report.team.steps.length} passed`] : []);
+const summary = () => report.agents.map((a: any) => `${a.kind}: ${a.steps.filter((s: Step) => s.ok).length}/${a.steps.length} passed${a.stoppedAt ? ' (stopped: ' + a.stoppedAt + ')' : ''}`).concat(report.team && !report.team.skipped ? [`team: ${report.team.steps.filter((s: Step) => s.ok).length}/${report.team.steps.length} passed`] : []);
 /** The report is rewritten after every step, so an interrupted run still leaves everything it learned. */
 function save() { report.summary = summary(); report.updated = new Date().toISOString(); try { writeFileSync(OUT, JSON.stringify(report, null, 2)); } catch {} }
 let summarized = false;
@@ -51,16 +58,30 @@ function finish(why: string) {
 /** End every agent this run started: on Windows the whole process tree, then sweep anything still running
  *  from this run's temp folders (matched by command line, so the person's other node.exe processes are untouched). */
 let cleaned = false;
+/** Remove only what this run made: its worktrees in the slots (slots are emptied, not deleted, so trust stays) and its .runs folder. */
+function removeRunFiles() {
+  for (const r of runRepos) {
+    let list = ''; try { list = git(r, 'worktree', 'list', '--porcelain'); } catch { continue; }
+    for (const m of list.matchAll(/^worktree (.+)$/gm)) {
+      const wt = path.resolve(m[1].trim());
+      if (slotPaths(ROOT, 5).some(sl => sl.toLowerCase() === wt.toLowerCase())) { try { git(r, 'worktree', 'remove', '--force', wt); } catch {} try { mkdirSync(wt, { recursive: true }); } catch {} }
+    }
+  }
+  if (RUN.startsWith(path.join(ROOT, '.runs') + path.sep)) { try { rmSync(RUN, { recursive: true, force: true }); } catch {} }
+}
 function cleanup() {
   if (cleaned) return; cleaned = true;
   killAllSessions();
   if (process.platform === 'win32') {
     const ps = (cmd: string) => { try { return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
-    const left = ps(`$p = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*weft-lt-*' -and $_.ProcessId -ne ${process.pid} }; $p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ($p | Measure-Object).Count`);
+    const left = ps(`$p = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${ROOT.replace(/'/g, "''")}*' -and $_.ProcessId -ne ${process.pid} }; $p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ($p | Measure-Object).Count`);
     report.cleanup = { sweptByTempPath: Number(left) || 0 };
     report.cleanup.nodeAfter = Number(ps(`(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Measure-Object).Count`)) || 0;
     report.cleanup.nodeBefore = nodeBefore;
   }
+  // give Windows a moment to release file handles of killed agents before removing worktrees
+  try { if (process.platform === 'win32') execFileSync('powershell.exe', ['-NoProfile', '-Command', 'Start-Sleep -Milliseconds 1500'], { stdio: 'ignore' }); } catch {}
+  removeRunFiles();
 }
 const nodeBefore = process.platform === 'win32' ? (() => { try { return Number(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Measure-Object).Count`], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()) || 0; } catch { return 0; } })() : 0;
 const stopAll = (why: string, code: number) => { cleanup(); finish(why); process.exit(code); };
@@ -101,7 +122,7 @@ async function testAgent(kind: string) {
   r.binary = bin;
   try { r.version = execFileSync(bin.endsWith('.cmd') ? 'cmd.exe' : bin, bin.endsWith('.cmd') ? ['/c', bin, '--version'] : ['--version'], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }).trim().split('\n')[0].slice(0, 80); } catch { r.version = 'unknown'; }
   const repo = mkRepo(kind);
-  const h = new Harness({ server: '', token: '', project: '', repos: [repo], outboxFile: path.join(path.dirname(repo), 'ob.json') });
+  const h = new Harness({ server: '', token: '', project: '', repos: [repo], outboxFile: path.join(path.dirname(repo), 'ob.json'), workRoot: ROOT });
   h.on('log', (m: string) => r.log.push(m));
   await h.start();
   const t0 = Date.now(); const step = (name: string, ok: boolean, note?: string) => { r.steps.push({ name, ok, ms: Date.now() - t0, note }); if (s && (s as any).__stoppedAt) r.stoppedAt = (s as any).__stoppedAt; save(); console.log(`  ${ok ? 'PASS' : 'FAIL'} ${kind}: ${name}${note ? ' (' + note + ')' : ''}`); return ok; };
@@ -156,7 +177,7 @@ async function testTeam(kinds: string[]) {
   const tok = (await call('', 'POST', '/signup', { name: 'lead' })).token;
   await call(tok, 'POST', '/projects', { name: 'Laptop Test' });
   await call(tok, 'POST', '/projects/laptop-test/prds', { body: '# Test\n## Phase 1\n- [schema] Write db/schema.sql with one table named orders (id, total). Commit it when done. @lead paths:db/** produces:schema\n## Phase 2\n- [api] Write api/orders.txt listing the columns of the orders table from db/schema.sql. Commit it when done. @lead needs:schema paths:api/**\n' });
-  const h = new Harness({ server: url, token: tok, project: 'laptop-test', repos: [], outboxFile: path.join(tmpdir(), `weft-team-ob-${Date.now()}.json`) });
+  const h = new Harness({ server: url, token: tok, project: 'laptop-test', repos: [], outboxFile: path.join(RUN, 'team-ob.json'), workRoot: ROOT });
   h.on('log', (m: string) => t.log.push(m)); await h.start();
   const repo = mkRepo('team');
   let a: Session | undefined, b: Session | undefined;
@@ -181,10 +202,16 @@ async function testTeam(kinds: string[]) {
   finally { for (const s of [a, b]) if (s) { t[s.kind + 'Tail'] = tailOf(s, 20); h.kill(s.id); } h.stop(); srv.close(); }
 }
 
-console.log(`Weft laptop test: ${AGENTS.join(', ')}${TEAM ? ' + team ' + TEAM : ''}. Terminal backend: ${ptyAvailable() ? 'node-pty' : 'PIPES (node-pty missing: run npm ci first)'}`);
+ensureSlots(ROOT, 5);
+report.workRoot = ROOT;
+console.log(`Weft laptop test: ${AGENTS.join(', ')}${TEAM ? ' + team ' + TEAM : ' + team flow with the first two that pass'}. Terminal backend: ${ptyAvailable() ? 'node-pty' : 'PIPES (node-pty missing: run npm ci first)'}`);
+console.log(`Worktrees: ${ROOT}\\slot-1..slot-5 (trust them once first: docs/trust-once.md).`);
 if (!INTERACTIVE) console.log('No console attached (stdin is not a terminal): agent dialogs will be recorded, not answered, and that agent will stop. To answer them, run this in a normal terminal window.');
 for (const k of AGENTS) { console.log(`\n== ${k}`); await testAgent(k); }
-if (TEAM) { console.log(`\n== team flow ${TEAM}`); await testTeam(TEAM.split(',').map(s => s.trim()).slice(0, 2)); }
+const passed = report.agents.filter((a: any) => a.steps.length && a.steps.every((s: Step) => s.ok)).map((a: any) => a.kind);
+const pair = TEAM ? TEAM.split(',').map(s => s.trim()).slice(0, 2) : passed.slice(0, 2);
+if (pair.length === 2) { console.log(`\n== team flow ${pair.join(',')}`); await testTeam(pair); }
+else { console.log(`\n== team flow skipped: needs two agents that passed every solo step (passed: ${passed.join(', ') || 'none'})`); report.team = { skipped: true, passed }; save(); }
 cleanup();
 if (report.cleanup) console.log(`Cleanup: node.exe before ${report.cleanup.nodeBefore}, after ${report.cleanup.nodeAfter}, swept from temp folders ${report.cleanup.sweptByTempPath}`);
 finish('done');

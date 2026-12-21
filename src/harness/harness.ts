@@ -7,6 +7,7 @@ import { api, GLOBAL_DIR, type Cfg } from '../client.ts';
 import { profileFor, STATE_HOOK } from './vendors.ts';
 import { Outbox } from './outbox.ts';
 import { installSkill, WEFT_SKILL } from './skill.ts';
+import { workRoot, pickSlot, releaseSlot, normSlot, DEFAULT_SLOTS } from './slots.ts';
 import { Session } from './session.ts';
 import { Chat, CHAT_SPECS } from './chat.ts';
 import { CATALOG, resolveBinary } from './catalog.ts';
@@ -20,7 +21,8 @@ const clean = (x: any, n: number) => String(x ?? '').replace(/[\u0000-\u0008\u00
 
 export interface HarnessCfg { server: string; token: string; project: string; user?: string; repos: string[]; prefs?: any; githubToken?: string; githubApi?: string; mcp?: any[]; customAgents?: any[];
   /** offline outbox file (default ~/.knots/outbox-<project>.json) */ outboxFile?: string;
-  /** file-claim lease in seconds; renewed while the session lives (default 180) */ leaseSec?: number; }
+  /** file-claim lease in seconds; renewed while the session lives (default 180) */ leaseSec?: number;
+  /** root folder for all worktrees (default WEFT_WORK_ROOT or ~/weft-work) and how many slot folders it holds */ workRoot?: string; slots?: number; }
 
 export class Harness extends EventEmitter {
   cfg: HarnessCfg;
@@ -71,13 +73,22 @@ export class Harness extends EventEmitter {
     this.emit('config');
     return this.repoInfo(root);
   }
+  get workRoot() { return workRoot(this.cfg.workRoot); }
+  /** Worktrees go into fixed slot folders under one root, so agent CLIs ask to trust each folder only once. */
   createWorktree(repo: string, slice: string, base?: string) {
     const clean_ = slice.replace(/[^\w.-]/g, '-');
     const branch = `knots/${this.me || 'me'}/${clean_}`;
-    const dir = path.join(path.dirname(repo), `${path.basename(repo)}--${clean_}`);
-    if (existsSync(dir)) return { dir, branch: git(dir, 'branch', '--show-current') };
-    git(repo, 'worktree', 'add', '-b', branch, dir, ...(base ? [base] : []));
+    const busy = new Set([...this.sessions.values(), ...this.chats.values()].filter((x: any) => x.exited === undefined).map((x: any) => normSlot(x.cwd)));
+    const { dir, existing } = pickSlot(repo, branch, this.workRoot, this.cfg.slots || DEFAULT_SLOTS, busy);
+    if (existing) return { dir, branch };
+    let hasBranch = true; try { git(repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`); } catch { hasBranch = false; }
+    if (hasBranch) git(repo, 'worktree', 'add', dir, branch); else git(repo, 'worktree', 'add', '-b', branch, dir, ...(base ? [base] : []));
     return { dir, branch };
+  }
+  /** After a session ends: free its slot when the worktree has nothing uncommitted (commits stay on the branch). */
+  freeSlot(cwd: string) {
+    if (!normSlot(cwd).startsWith(normSlot(this.workRoot))) return;
+    if (!releaseSlot(cwd)) this.emit('log', `kept ${cwd}: it has uncommitted changes`);
   }
 
   // ---------- sessions
@@ -101,7 +112,7 @@ export class Harness extends EventEmitter {
     // per-vendor control: hooks/notify for turn state, the standard Weft skill in the vendor's instruction file
     if (isAgent && !o.cmd) {
       try { profile.prepare?.(cwd, { node: process.execPath, hook: STATE_HOOK }); } catch (e: any) { this.emit('log', `${o.kind}: could not write state hooks: ${e.message}`); }
-      if (!o.headless && profile.launchArgs) args = [...args, ...profile.launchArgs({ node: process.execPath, hook: STATE_HOOK })];
+      if (!o.headless && profile.launchArgs) args = [...args, ...profile.launchArgs({ node: process.execPath, hook: STATE_HOOK, workRoot: this.workRoot })];
     }
     let skillInBrief = !isAgent;
     if (isAgent) { try { skillInBrief = installSkill(cwd, o.kind).inBrief; } catch { skillInBrief = true; } }
@@ -116,7 +127,7 @@ export class Harness extends EventEmitter {
     if (o.task) { s.taskKey = o.task; await this.call('PATCH', `${this.P()}/tasks/${o.task}`, { owner: reg.name }).catch(() => {}); await this.call('PATCH', `${this.P()}/tasks/${o.task}`, { status: 'in_progress' }).catch((e: any) => this.emit('log', `task ${o.task}: ${e.message}`)); }
     if (prompt && (this.cfg.prefs?.autoBrief ?? true)) s.enqueue({ id: 'brief-' + sid, text: prompt, kind: 'brief' });
     this.sessions.set(sid, s);
-    s.on('exit', () => { this.releaseClaims(s); this.emit('sessions'); });
+    s.on('exit', () => { this.releaseClaims(s); setTimeout(() => this.freeSlot(s.cwd), 500); this.emit('sessions'); });
     this.watch(s);
     this.pushGraph(s).catch(() => {});
     this.emit('sessions');

@@ -21,7 +21,7 @@ export interface VendorProfile {
   /** Turn-state source besides the terminal: a hooks/notify-written .knots/state.json. */
   hookState: boolean;
   /** Extra launch args (e.g. codex -c notify=...). */
-  launchArgs?: (o: { node: string; hook: string }) => string[];
+  launchArgs?: (o: { node: string; hook: string; workRoot?: string }) => string[];
   /** Files written into the harness-made worktree before launch (e.g. Claude Code hooks). */
   prepare?: (cwd: string, o: { node: string; hook: string }) => string[];
   notes: string;
@@ -48,6 +48,17 @@ export function writeClaudeStateHooks(cwd: string, node = process.execPath, hook
   return ['.claude/settings.local.json'];
 }
 
+/** Weft's Claude Code state hooks as a settings file outside the worktree, passed with --settings. Keeping them out of
+ *  the worktree's .claude/settings.local.json means the folder itself declares no hooks (Claude's trust dialog warns
+ *  about folders that do), and the worktree stays clean. */
+export function claudeHooksFile(dir: string, node = process.execPath, hook = STATE_HOOK): string {
+  const f = path.join(dir, 'claude-state-hooks.json');
+  const cmd = (ev: string) => ({ hooks: [{ type: 'command', command: `${q(node)} ${q(hook)} claude ${ev}`, timeout: 5 }] });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(f, JSON.stringify({ hooks: { SessionStart: [cmd('SessionStart')], UserPromptSubmit: [cmd('UserPromptSubmit')], Stop: [cmd('Stop')], Notification: [cmd('Notification')] } }, null, 2) + '\n');
+  return f;
+}
+
 /** Add a path to the worktree's git info/exclude unless git already tracks it. */
 export function excludeIfUntracked(cwd: string, rel: string): boolean {
   try {
@@ -64,8 +75,8 @@ export const VENDORS: Record<string, VendorProfile> = {
   claude: {
     input: 'paste', submit: '\r', submitDelayMs: 250, confirmMs: 6000, hookState: true,
     ready: [/\? for shortcuts/, /│\s*>\s/, /try "/i],
-    prepare: (cwd, o) => writeClaudeStateHooks(cwd, o.node, o.hook),
-    notes: 'Hooks: SessionStart/Stop = idle, UserPromptSubmit = working, Notification = needs-you or idle (verify on real CLI).',
+    launchArgs: o => ['--settings', claudeHooksFile(path.join(o.workRoot || path.join(here, '..', '..', '.weft'), '.weft'), o.node, o.hook)],
+    notes: 'Hooks via --settings (file outside the worktree): SessionStart/Stop = idle, UserPromptSubmit = working, Notification = needs-you or idle.',
   },
   codex: {
     input: 'paste', submit: '\r', submitDelayMs: 300, confirmMs: 7000, hookState: true,

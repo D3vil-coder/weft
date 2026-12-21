@@ -9,6 +9,7 @@ import { openDb } from '../src/db.ts';
 import { Core } from '../src/core.ts';
 import { createServer } from '../src/server.ts';
 import { Harness } from '../src/harness/harness.ts';
+process.env.WEFT_WORK_ROOT ||= mkdtempSync(path.join(tmpdir(), 'weft-work-'));
 
 const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd, encoding: 'utf8' }).trim();
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -31,7 +32,7 @@ test('harness drives agents: briefs, collisions, routed question + reply, unbloc
     const sA = await hA.spawn({ kind: 'mock', repo: mkRepo(), slice: 'schema', task: 'schema' });
     const sB = await hB.spawn({ kind: 'mock', repo: mkRepo(), slice: 'api', task: 'api' });
     assert.match(sA.name, /^alice\/mock-1$/); assert.match(sA.branch, /^knots\/alice\/schema$/);
-    assert.ok(existsSync(sA.cwd) && sA.cwd.endsWith('--schema'));   // own worktree, created by the harness
+    assert.ok(existsSync(sA.cwd) && /slot-\d$/.test(sA.cwd) && sA.cwd !== sB.cwd);   // own worktree in a fixed slot folder, created by the harness
     // 1) harness constructs the scoped brief and types it into the idle agent
     await waitFor(() => sA.buffer.includes('YOUR TASK [schema]') && sB.buffer.includes('YOUR TASK [api]'), 25000, 'briefs injected');
     assert.match(sB.buffer, /Still waiting on: schema \(alice/);                 // blocked-ness is part of the brief

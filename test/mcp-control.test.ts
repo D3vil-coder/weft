@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Harness } from '../src/harness/harness.ts';
 import { createHarnessServer } from '../src/harness/server.ts';
+import { mkdtempSync as __mk } from 'node:fs'; import { tmpdir as __tmp } from 'node:os'; import { join as __join } from 'node:path';
+process.env.WEFT_WORK_ROOT ||= __mk(__join(__tmp(), 'weft-work-'));
 
 test('control MCP + gateway: scoped key, owner-chosen mode, approvals only a human can grant, secrets stay write-only', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'weft-c-')), cfgFile = path.join(dir, 'harness.json');
