@@ -20,22 +20,36 @@ import type { Session } from '../src/harness/session.ts';
 installCrashGuards(m => console.error(m));
 const argv = process.argv.slice(2);
 const opt = (k: string, d = '') => { const i = argv.indexOf('--' + k); return i >= 0 ? (argv[i + 1] || '') : d; };
-const AGENTS = opt('agents', 'claude,codex,opencode,kilo,hermes').split(',').map(s => s.trim()).filter(Boolean);
-const TIMEOUT = +(opt('timeout', '240')) * 1000;
 const TEAM = opt('team', '');
+// --team a,b alone tests just those two agents; --agents picks the solo list explicitly
+const AGENTS = [...new Set(opt('agents', TEAM || 'claude,codex,opencode,kilo,hermes').split(',').map(s => s.trim()).filter(Boolean))];
+const TIMEOUT = +(opt('timeout', '240')) * 1000;
+// Dialogs (trust folder, update now, allow a write) are only ever answered by a person at this console.
+const INTERACTIVE = !!process.stdin.isTTY && !argv.includes('--no-prompt');
 const OUT = path.resolve(opt('out', 'weft-laptop-report.json'));
 const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.email=weft@test', '-c', 'user.name=weft-test', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 function mkRepo(tag: string) { const d = mkdtempSync(path.join(tmpdir(), `weft-lt-${tag}-`)); const r = path.join(d, 'app'); mkdirSync(r); git(r, 'init', '-q', '-b', 'main'); writeFileSync(path.join(r, 'README.md'), '# weft laptop test\n'); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'init'); return r; }
-const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-const ask = (q: string) => new Promise<string>(res => rl.question(q, a => res(a.trim())));
+const rl = INTERACTIVE ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
+let rlClosed = !rl; rl?.on('close', () => { rlClosed = true; });
+const ask = (q: string) => new Promise<string>(res => { if (!rl || rlClosed) return res('skip'); try { rl.question(q, a => res(a.trim())); } catch { res('skip'); } });
 const tailOf = (s: Session, n = 25) => stripAnsi(s.buffer).split('\n').map(l => l.trimEnd()).filter(l => l.trim()).slice(-n);
 
 const TASK1 = 'Create a file named weft-check.txt in the current folder containing exactly the text phase-a-ok on one line. Do nothing else, then stop and wait.';
 const TASK2 = 'Append a second line with exactly the text second-ok to weft-check.txt. Do nothing else, then stop and wait.';
 
 interface Step { name: string; ok: boolean; ms?: number; note?: string; }
-const report: any = { started: new Date().toISOString(), platform: process.platform, node: process.version, pty: ptyAvailable(), agents: [] as any[], team: null as any };
+const report: any = { started: new Date().toISOString(), platform: process.platform, node: process.version, pty: ptyAvailable(), interactive: INTERACTIVE, args: argv, agents: [] as any[], team: null as any };
+const summary = () => report.agents.map((a: any) => `${a.kind}: ${a.steps.filter((s: Step) => s.ok).length}/${a.steps.length} passed${a.stoppedAt ? ' (stopped: ' + a.stoppedAt + ')' : ''}`).concat(report.team ? [`team: ${report.team.steps.filter((s: Step) => s.ok).length}/${report.team.steps.length} passed`] : []);
+/** The report is rewritten after every step, so an interrupted run still leaves everything it learned. */
+function save() { report.summary = summary(); report.updated = new Date().toISOString(); try { writeFileSync(OUT, JSON.stringify(report, null, 2)); } catch {} }
+let summarized = false;
+function finish(why: string) {
+  if (summarized) return; summarized = true; report.finished = new Date().toISOString(); report.ended = why; save();
+  console.log(`\nSummary (${why}):\n` + (report.summary.length ? report.summary.join('\n') : 'no agent finished a step') + `\nReport: ${OUT}`);
+}
+process.on('SIGINT', () => { finish('interrupted'); process.exit(130); });
+process.on('exit', () => finish('exit'));
 
 /** Wait for cond; answer dialogs by asking the person at this console. */
 async function until(s: Session, cond: () => boolean, ms: number, log: string[]) {
@@ -46,6 +60,12 @@ async function until(s: Session, cond: () => boolean, ms: number, log: string[])
     if (s.state === 'needs-you' && s.stateDetail !== askedFor && !/could not deliver/.test(s.stateDetail || '')) {
       askedFor = s.stateDetail || '';
       console.log(`\n--- ${s.kind} is asking you. Last lines on its screen:\n${tailOf(s, 12).join('\n')}\n---`);
+      if (!INTERACTIVE) {
+        log.push(`dialog not answered (no console attached): ${askedFor.slice(0, 120)}`);
+        (s as any).__stoppedAt = `dialog needs a person: ${askedFor.slice(0, 80)}`;
+        console.log(`  ${s.kind} is waiting on a dialog. This run has no console to answer it, so this agent stops here. Run the script in a normal terminal window to answer it.`);
+        return false;
+      }
       const a = await ask(`Answer for ${s.kind}: Enter = yes/confirm, "2" = pick option 2, "esc" = cancel, "skip" = stop this agent: `);
       log.push(`dialog answered (${a || 'enter'}): ${askedFor.slice(0, 80)}`);
       if (a === 'skip') return false;
@@ -68,7 +88,7 @@ async function testAgent(kind: string) {
   const h = new Harness({ server: '', token: '', project: '', repos: [repo], outboxFile: path.join(path.dirname(repo), 'ob.json') });
   h.on('log', (m: string) => r.log.push(m));
   await h.start();
-  const t0 = Date.now(); const step = (name: string, ok: boolean, note?: string) => { r.steps.push({ name, ok, ms: Date.now() - t0, note }); console.log(`  ${ok ? 'PASS' : 'FAIL'} ${kind}: ${name}${note ? ' (' + note + ')' : ''}`); return ok; };
+  const t0 = Date.now(); const step = (name: string, ok: boolean, note?: string) => { r.steps.push({ name, ok, ms: Date.now() - t0, note }); if (s && (s as any).__stoppedAt) r.stoppedAt = (s as any).__stoppedAt; save(); console.log(`  ${ok ? 'PASS' : 'FAIL'} ${kind}: ${name}${note ? ' (' + note + ')' : ''}`); return ok; };
   let s: Session | undefined;
   try {
     s = await h.spawn({ kind, repo, slice: 'weft-test', prompt: TASK1 });
@@ -84,6 +104,12 @@ async function testAgent(kind: string) {
     step('task 1 delivered (confirmed)', d1, `injected ${s.injected}, failed ${s.failedInjections.length}`);
     const f1 = d1 && await until(s, () => existsSync(file) && /phase-a-ok/.test(readFileSync(file, 'utf8')), TIMEOUT, r.log);
     step('task 1 done: file written', !!f1);
+    if (!f1) {
+      // where did it go? an agent that resolves the main repo instead of its worktree writes there
+      const where = [s.cwd, repo, path.dirname(repo)].map(d => path.join(d, 'weft-check.txt')).filter(f => existsSync(f));
+      r.fileFoundAt = where.length ? where : 'nowhere';
+      try { r.gitStatus = { worktree: git(s.cwd, 'status', '--short'), main: git(repo, 'status', '--short') }; } catch {}
+    }
     const i1 = f1 && await until(s, () => s!.state === 'idle', 90000, r.log);
     step('back to idle after task 1', !!i1, s.stateDetail);
     if (i1) {
@@ -95,9 +121,9 @@ async function testAgent(kind: string) {
     }
     if (profileHasHook(kind)) step('turn-state hook fired', existsSync(path.join(s.cwd, '.knots', 'state.json')), existsSync(path.join(s.cwd, '.knots', 'state.json')) ? readFileSync(path.join(s.cwd, '.knots', 'state.json'), 'utf8').slice(0, 120) : 'no .knots/state.json: hooks/notify did not run, terminal patterns were used');
     clearInterval(watch);
-  } catch (e: any) { step('no crash', false, e.message); }
+  } catch (e: any) { step('no crash', false, String(e?.stack || e?.message || e).split('\n').slice(0, 3).join(' | ')); }
   finally {
-    if (s) { r.screenTail = tailOf(s, 30); h.kill(s.id); }
+    if (s) { r.screenTail = tailOf(s, 30); r.stateFinal = { state: s.state, detail: s.stateDetail, ready: s.ready, injected: s.injected, delivered: s.delivered, failed: s.failedInjections }; h.kill(s.id); save(); }
     h.stop(); await sleep(800);
   }
 }
@@ -106,7 +132,7 @@ const profileHasHook = (k: string) => k === 'claude' || k === 'codex';
 /** Two agents, one relay: A builds the schema and commits, the lead (this script) marks it done, B is unblocked. */
 async function testTeam(kinds: string[]) {
   const [ka, kb] = kinds; const t: any = { agents: kinds, steps: [] as Step[], log: [] as string[] }; report.team = t;
-  const t0 = Date.now(); const step = (name: string, ok: boolean, note?: string) => { t.steps.push({ name, ok, ms: Date.now() - t0, note }); console.log(`  ${ok ? 'PASS' : 'FAIL'} team: ${name}${note ? ' (' + note + ')' : ''}`); return ok; };
+  const t0 = Date.now(); const step = (name: string, ok: boolean, note?: string) => { t.steps.push({ name, ok, ms: Date.now() - t0, note }); save(); console.log(`  ${ok ? 'PASS' : 'FAIL'} team: ${name}${note ? ' (' + note + ')' : ''}`); return ok; };
   const { openDb } = await import('../src/db.ts'); const { Core } = await import('../src/core.ts'); const { createServer } = await import('../src/server.ts');
   const srv = createServer(new Core(openDb(':memory:'))); await new Promise<void>(r => srv.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
@@ -135,15 +161,13 @@ async function testTeam(kinds: string[]) {
       while (!done && Date.now() - tw2 < TIMEOUT) { if (b.state === 'needs-you') await until(b, () => false, 1, t.log); done = existsSync(path.join(b.cwd, 'api', 'orders.txt')); await sleep(1000); }
       step(`${kb} built on the schema`, done);
     }
-  } catch (e: any) { step('no crash', false, e.message); }
+  } catch (e: any) { step('no crash', false, String(e?.stack || e?.message || e).split('\n').slice(0, 3).join(' | ')); }
   finally { for (const s of [a, b]) if (s) { t[s.kind + 'Tail'] = tailOf(s, 20); h.kill(s.id); } h.stop(); srv.close(); }
 }
 
 console.log(`Weft laptop test: ${AGENTS.join(', ')}${TEAM ? ' + team ' + TEAM : ''}. Terminal backend: ${ptyAvailable() ? 'node-pty' : 'PIPES (node-pty missing: run npm ci first)'}`);
+if (!INTERACTIVE) console.log('No console attached (stdin is not a terminal): agent dialogs will be recorded, not answered, and that agent will stop. To answer them, run this in a normal terminal window.');
 for (const k of AGENTS) { console.log(`\n== ${k}`); await testAgent(k); }
 if (TEAM) { console.log(`\n== team flow ${TEAM}`); await testTeam(TEAM.split(',').map(s => s.trim()).slice(0, 2)); }
-report.finished = new Date().toISOString();
-report.summary = report.agents.map((a: any) => `${a.kind}: ${a.steps.filter((s: Step) => s.ok).length}/${a.steps.length} passed`).concat(report.team ? [`team: ${report.team.steps.filter((s: Step) => s.ok).length}/${report.team.steps.length} passed`] : []);
-writeFileSync(OUT, JSON.stringify(report, null, 2));
-console.log('\n' + report.summary.join('\n') + `\nReport: ${OUT}`);
-rl.close(); process.exit(0);
+finish('done');
+rl?.close(); process.exit(0);

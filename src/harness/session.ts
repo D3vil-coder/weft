@@ -43,7 +43,7 @@ export class Session extends EventEmitter {
   private hookMtime = 0;
   claimed = new Set<string>();
 
-  constructor(o: { id: string; name: string; kind: string; cwd: string; branch: string; repo: string; file: string; args: string[]; env?: Record<string, string>; cols?: number; rows?: number; profile?: VendorProfile }) {
+  constructor(o: { id: string; name: string; kind: string; cwd: string; branch: string; repo: string; file: string; args: string[]; env?: Record<string, string>; cols?: number; rows?: number; profile?: VendorProfile; backend?: 'pty' | 'pipe' }) {
     super();
     this.id = o.id; this.name = o.name; this.kind = o.kind; this.cwd = o.cwd; this.branch = o.branch; this.repo = o.repo;
     this.profile = o.profile || profileFor(o.kind);
@@ -51,7 +51,7 @@ export class Session extends EventEmitter {
     this.cmdline = [o.file, ...o.args].join(' ');
     let file = o.file, args = o.args;
     if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(file)) { args = ['/c', file, ...args]; file = 'cmd.exe'; }
-    this.term = openTerm({ file, args, cols: o.cols || 120, rows: o.rows || 32, cwd: o.cwd, env: { ...process.env, ...(o.env || {}), TERM: 'xterm-256color', KNOTS_SESSION: o.id, KNOTS_AGENT: o.name } as any });
+    this.term = openTerm({ backend: o.backend, file, args, cols: o.cols || 120, rows: o.rows || 32, cwd: o.cwd, env: { ...process.env, ...(o.env || {}), TERM: 'xterm-256color', KNOTS_SESSION: o.id, KNOTS_AGENT: o.name } as any });
     this.term.onData(d => {
       this.lastOutputAt = Date.now(); this.rx += d.length;
       this.buffer += d; if (this.buffer.length > MAX_BUF) this.buffer = this.buffer.slice(-MAX_BUF * 0.75);

@@ -6,7 +6,7 @@ const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[(
 // CSI n C (cursor forward) is how TUIs draw spaces; dropping it glues words together and breaks every prompt regex.
 export const stripAnsi = (s: string) => s.replace(/\x1b\[\d*C/g, ' ').replace(ANSI, '').replace(/\r(?!\n)/g, '\n');
 
-const NEEDS_YOU = [/select (a )?model\b/i, /use (the )?arrow keys|↑\/↓/i, /trust (this|the) (folder|workspace|directory)/i, /yes, i trust/i, /enter to confirm/i, /esc(ape)? to cancel/i, /not logged in|please (log ?in|sign ?in)|(log ?in|sign ?in) (to|with|required)|run .{0,20}(login|auth)|api key (is )?(required|missing|not set)/i, /\(y\/n\)/i, /\[y\/n\]/i, /\bdo you want to (proceed|continue|allow|make this edit|run)/i, /\ballow (this|once|always)\b/i, /press enter to (continue|confirm)/i, /\bapprove\b.*\?\s*$/im, /❯\s*1\.\s*yes/i, /waiting for (your )?(approval|input|confirmation)/i];
+const NEEDS_YOU = [/select (a )?model\b/i, /use (the )?arrow keys|↑\/↓/i, /trust (this|the) (folder|workspace|directory)/i, /yes, i trust/i, /trust and continue/i, /update (now|available)/i, /skip (this version|until next)/i, /\b1\.\s*(yes|trust)/i, /enter to confirm/i, /esc(ape)? to cancel/i, /not logged in|please (log ?in|sign ?in)|(log ?in|sign ?in) (to|with|required)|run .{0,20}(login|auth)|api key (is )?(required|missing|not set)/i, /\(y\/n\)/i, /\[y\/n\]/i, /\bdo you want to (proceed|continue|allow|make this edit|run)/i, /\ballow (this|once|always)\b/i, /press enter to (continue|confirm)/i, /\bapprove\b.*\?\s*$/im, /❯\s*1\.\s*yes/i, /waiting for (your )?(approval|input|confirmation)/i];
 const PROMPTS: Record<string, RegExp[]> = {
   claude: [/\? for shortcuts/, /│\s*>\s*│?\s*$/m, /^>\s*$/m],
   codex: [/▌\s*$/m, /send a message/i, /^›\s*$/m],

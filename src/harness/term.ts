@@ -12,7 +12,7 @@ export interface Term {
   onExit(cb: (e: { exitCode: number }) => void): void;
   backend: 'pty' | 'pipe';
 }
-export interface TermOpts { file: string; args: string[]; cwd: string; env: Record<string, string>; cols: number; rows: number; }
+export interface TermOpts { file: string; args: string[]; cwd: string; env: Record<string, string>; cols: number; rows: number; backend?: 'pty' | 'pipe'; }
 
 let ptyMod: any | null | undefined;
 function loadPty(): any | null {
@@ -23,7 +23,7 @@ function loadPty(): any | null {
 export const ptyAvailable = () => process.env.WEFT_TERM !== 'pipe' && !!loadPty();
 
 export function openTerm(o: TermOpts): Term {
-  const pty = process.env.WEFT_TERM === 'pipe' ? null : loadPty();
+  const pty = process.env.WEFT_TERM === 'pipe' || o.backend === 'pipe' ? null : loadPty();
   if (pty) {
     const t = pty.spawn(o.file, o.args, { name: 'xterm-256color', cols: o.cols, rows: o.rows, cwd: o.cwd, env: o.env });
     return {

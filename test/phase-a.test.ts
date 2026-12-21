@@ -84,7 +84,7 @@ test('Claude state hooks merge into the worktree settings, keep the user\'s own 
 const fast = (o: Partial<VendorProfile> = {}): VendorProfile => ({ ...profileFor('opencode'), confirmMs: 900, submitDelayMs: 50, ready: [/READY>/], hookState: false, ...o });
 function drive(s: Session) { const t = setInterval(() => { s.refresh(); s.flush(); }, 50); return () => { clearInterval(t); s.kill(); }; }
 function agent(env: Record<string, string>, profile: VendorProfile, kind = 'opencode') {
-  const s = new Session({ id: 't', name: 't', kind, cwd: tmpdir(), branch: '', repo: '', file: process.execPath, args: [FLAKY], env, profile });
+  const s = new Session({ id: 't', name: 't', kind, cwd: tmpdir(), branch: '', repo: '', file: process.execPath, args: [FLAKY], env, profile, backend: 'pipe' });
   // make the quiet/idle path quick in tests: pretend the session started long ago once ready
   s.on('ready', () => { s.started = Date.now() - 30_000; });
   return s;
