@@ -6,7 +6,7 @@ For the PC LAPTOP-QI5G5S0S, folder C:\Ansh\AI\KNOTS. Agents expected there: clau
 1. Put weft-phase-a.tgz in C:\Ansh\AI\KNOTS, then unpack it into a new folder:
    `mkdir C:\Ansh\AI\KNOTS\weft-phase-a` and `tar -xzf C:\Ansh\AI\KNOTS\weft-phase-a.tgz -C C:\Ansh\AI\KNOTS\weft-phase-a`
 2. `cd C:\Ansh\AI\KNOTS\weft-phase-a\knots-app` and `npm ci` (installs node-pty and ws from package-lock.json; this is an install on the PC, so it needs your OK). If node-pty fails to build, copy `node_modules` from the older working copy in C:\Ansh\AI\KNOTS instead of retrying.
-3. `npm test`. Expected: 30 tests, 30 pass. Note the pass/fail count and the names of any failures.
+3. `npm test`. Expected: 33 tests, 33 pass. Note the pass/fail count and the names of any failures.
 4. Once only: follow docs/trust-once.md (trust the weft-work folder in Claude Code and its five slots in Codex).
 5. `node scripts/laptop-test.ts`, in a normal terminal window.
    - It runs each installed agent (claude, codex, opencode, kilo, hermes) through: skill compiled, booted, task 1 delivered, file written, back to idle, follow-up delivered, file appended, and for claude/codex whether the turn-state hook fired. Then the two-agent relay flow with the first two agents that passed every step (or `--team a,b`).
