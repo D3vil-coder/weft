@@ -46,10 +46,10 @@ async function toolHook(vendor: string, phase: string, input: any, cfg: Cfg) {
   if (!EDIT_TOOLS.test(tool) || !file) return;
   const rel = toRel(cfg, path.isAbsolute(file) ? file : path.join(input.cwd || cfg.root, file));
   if (rel.startsWith('..') || rel.startsWith('.knots/')) return;
-  if (phase === 'post') { await api(cfg, 'POST', `${proj(cfg)}/touch`, { agent: cfg.agent, path: rel }, 1500); await api(cfg, 'POST', `${proj(cfg)}/claims`, { agent: cfg.agent, paths: [rel], ttl: 900 }, 1500); return; }
+  if (phase === 'post') { await api(cfg, 'POST', `${proj(cfg)}/touch`, { agent: cfg.agent, path: rel }, 1500); await api(cfg, 'POST', `${proj(cfg)}/claims`, { agent: cfg.agent, paths: [rel], ttl: 300 }, 1500); return; }
   // pre: claim first so teammates see us, then check others
   const r = await api(cfg, 'POST', `${proj(cfg)}/check`, { agent: cfg.agent, path: rel, ranges: lineRange(input) }, 1500);
-  await api(cfg, 'POST', `${proj(cfg)}/claims`, { agent: cfg.agent, paths: [rel], ttl: 900 }, 1500).catch(() => {});
+  await api(cfg, 'POST', `${proj(cfg)}/claims`, { agent: cfg.agent, paths: [rel], ttl: 300 }, 1500).catch(() => {});
   if (r.decision === 'allow') return;
   const override = process.env.KNOTS_OVERRIDE;
   if (override && r.decision === 'block') await api(cfg, 'POST', `${proj(cfg)}/override`, { agent: cfg.agent, path: rel, reason: override }, 1500).catch(() => {});

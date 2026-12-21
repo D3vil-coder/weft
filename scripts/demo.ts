@@ -8,7 +8,8 @@ import type { AddressInfo } from 'node:net';
 import { openDb } from '../src/db.ts';
 import { Core } from '../src/core.ts';
 import { createServer } from '../src/server.ts';
-import { Harness } from '../src/harness/harness.ts';
+import { Harness, installCrashGuards } from '../src/harness/harness.ts';
+installCrashGuards();
 import { createHarnessServer } from '../src/harness/server.ts';
 
 const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.email=d@k', '-c', 'user.name=demo', ...a], { cwd, encoding: 'utf8' }).trim();

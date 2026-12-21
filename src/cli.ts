@@ -56,7 +56,8 @@ async function main() {
   if (cmd === 'server') { process.env.PORT ||= f('port') || '4747'; process.env.KNOTS_DB ||= f('db') || path.join(process.cwd(), 'knots.db'); (await import('./server.ts')).startServer(); return; }
 
   if (cmd === 'app') {
-    const { Harness } = await import('./harness/harness.ts'); const hs = await import('./harness/server.ts');
+    const { Harness, installCrashGuards } = await import('./harness/harness.ts'); const hs = await import('./harness/server.ts');
+    installCrashGuards();
     const hc = hs.loadHarnessCfg(); if (f('server')) hc.server = f('server')!.replace(/\/$/, '');
     if (flags.relay) { // solo / LAN mode: run the relay inside this process
       process.env.KNOTS_DB ||= path.join(path.dirname(hs.harnessConfigPath()), 'relay.db'); process.env.PORT ||= '4747';

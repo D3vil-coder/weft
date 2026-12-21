@@ -152,7 +152,7 @@ export class Core {
 
   // ---------- project-scoped assets: rules, skills, tools, files, settings
   putAsset(user: any, p: any, kind: string, name: string, content: string) {
-    if (!['rule', 'skill', 'tool', 'file', 'setting'].includes(kind)) bad('kind must be rule|skill|tool|file|setting');
+    if (!['rule', 'skill', 'tool', 'file', 'setting', 'deadend'].includes(kind)) bad('kind must be rule|skill|tool|file|setting|deadend');
     if (!/^[\w][\w.\-\/]{0,100}$/.test(name || '') || name.includes('..')) bad('asset name must be simple (letters, digits, . _ - /) with no ..');
     if (kind === 'tool' || (kind === 'setting' && name === 'policy')) { try { JSON.parse(content); } catch { bad(`${kind} content must be valid JSON`); } }
     const ex = this.get('select version from assets where project_id=? and kind=? and name=?', p.id, kind, name);

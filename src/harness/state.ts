@@ -15,20 +15,34 @@ const PROMPTS: Record<string, RegExp[]> = {
   generic: [/[$#>%❯›]\s*$/],
 };
 
-export interface Probe { tail: string; lastOutputAt: number; exited: number | null | undefined; started: number; reported?: string; kind: string; now: number; }
+export interface Probe { tail: string; lastOutputAt: number; exited: number | null | undefined; started: number; reported?: string; kind: string; now: number;
+  /** state written by vendor hooks / notify (.knots/state.json), only when newer than the last injection */
+  hook?: { state: string; ts: number };
+  /** the vendor's boot-ready text has been seen (undefined = vendor has no ready signal) */
+  ready?: boolean; }
 
 export function detectState(p: Probe): { state: AgentState; detail?: string } {
   if (p.exited !== undefined && p.exited !== null) return p.exited === 0 ? { state: 'done', detail: 'process exited 0' } : { state: 'failed', detail: `process exited ${p.exited}` };
   const quiet = p.now - p.lastOutputAt;
   if (p.reported) return { state: p.reported as AgentState, detail: 'reported by agent (OSC 7501)' };
-  if (quiet < 1200) return { state: 'working' };
   const text = stripAnsi(p.tail).slice(-1500);
   const last = text.split('\n').filter(l => l.trim()).slice(-6).join('\n');
+  if (p.hook) {
+    // Hooks are the vendor telling us directly. A terminal dialog (trust, permission) still wins once output settles.
+    if (quiet >= 1200 && NEEDS_YOU.some(r => r.test(last))) return { state: 'needs-you', detail: last.split('\n').pop()!.trim().slice(0, 120) };
+    if (p.hook.state === 'working') return { state: 'working', detail: 'hook' };
+    if (p.hook.state === 'needs-you') return { state: 'needs-you', detail: 'hook: agent is asking you' };
+    if (p.hook.state === 'idle' && quiet >= 600) return { state: 'idle', detail: 'hook' };
+    if (p.hook.state === 'idle') return { state: 'working' };
+  }
+  if (quiet < 1200) return { state: 'working' };
   if (NEEDS_YOU.some(r => r.test(last))) return { state: 'needs-you', detail: last.split('\n').pop()!.trim().slice(0, 120) };
+  if (p.ready === false && p.now - p.started <= 45000) return { state: 'starting', detail: 'waiting for the agent to finish booting' };
   const pats = [...(PROMPTS[p.kind] || []), ...PROMPTS.generic];
   if (quiet > 1800 && pats.some(r => r.test(last))) return { state: 'idle' };
   // boot grace: TUIs are silent for several seconds while loading; do not call that idle (and inject a brief into the void)
-  if (quiet > 7000 && p.now - p.started > 20000) return { state: 'idle', detail: 'quiet' };
+  // Vendors with a known ready text must show it first (up to 45 s), so a slow cold start is not mistaken for idle.
+  if (quiet > 7000 && p.now - p.started > 20000 && (p.ready !== false || p.now - p.started > 45000)) return { state: 'idle', detail: 'quiet' };
   if (p.now - p.started < 4000 && p.lastOutputAt === p.started) return { state: 'starting' };
   return { state: 'working' };
 }
