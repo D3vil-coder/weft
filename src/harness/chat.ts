@@ -6,6 +6,7 @@ import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CATALOG, resolveBinary } from './catalog.ts';
 
 export interface ChatMsg { id: string; role: 'user' | 'assistant' | 'tool' | 'system' | 'shell'; text: string; ts: number; meta?: any; }
@@ -17,7 +18,7 @@ export const CHAT_SPECS: Record<string, { models: string[]; args: (o: TurnOpts) 
   codex: { models: [], args: o => ['exec', ...(o.model ? ['-m', o.model] : []), o.prompt] },
   opencode: { models: [], args: o => ['run', ...(o.model ? ['-m', o.model] : []), o.prompt] },
   gemini: { models: [], args: o => ['-p', o.prompt, ...(o.model ? ['-m', o.model] : [])] },
-  mock: { models: ['mock-1', 'mock-fast'], json: true, args: o => [path.resolve(path.dirname(new URL(import.meta.url).pathname), 'mock-agent.ts'), '--headless', o.prompt, o.model || ''] },
+  mock: { models: ['mock-1', 'mock-fast'], json: true, args: o => [path.join(path.dirname(fileURLToPath(import.meta.url)), 'mock-agent.ts'), '--headless', o.prompt, o.model || ''] },
   kilo: null, hermes: null, ollama: null, shell: null,
 };
 
