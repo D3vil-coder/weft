@@ -1,0 +1,16 @@
+# fly launch --copy-config --no-deploy && fly volumes create knots_data --size 1 && fly deploy
+app = "knots-relay"
+primary_region = "bom"
+[build]
+  dockerfile = "../Dockerfile"
+[env]
+  PORT = "8080"
+  KNOTS_DB = "/data/knots.db"
+[mounts]
+  source = "knots_data"
+  destination = "/data"
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  min_machines_running = 1

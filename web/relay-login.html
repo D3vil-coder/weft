@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Knots</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--tx:#e6e9ef;--mut:#8b93a5;--ok:#3fb68b;--warn:#e5a93d;--bad:#e5645a;--acc:#7c9cff}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--panel:#fff;--line:#dfe3ea;--tx:#1b1f27;--mut:#66708a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,sans-serif}
+header{display:flex;gap:12px;align-items:center;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:2}
+header b{font-size:16px;letter-spacing:.3px}select,input,textarea,button{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 9px}
+button{cursor:pointer;background:var(--acc);border-color:var(--acc);color:#fff}button.ghost{background:transparent;color:var(--tx);border-color:var(--line)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px 18px}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
+h2{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--mut)}
+.task{border:1px solid var(--line);border-left-width:4px;border-radius:8px;padding:8px 10px;margin:6px 0}
+.task.blocked{border-left-color:var(--bad)}.task.ready{border-left-color:var(--acc)}.task.in_progress{border-left-color:var(--warn)}.task.done{border-left-color:var(--ok);opacity:.7}.task.review{border-left-color:#b07cff}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.mut{color:var(--mut)}.sp{flex:1}
+.chip{font-size:12px;border-radius:99px;padding:1px 8px;border:1px solid var(--line);color:var(--mut)}
+.chip.wait{color:var(--bad);border-color:var(--bad)}.chip.un{color:var(--ok);border-color:var(--ok)}.chip.k{color:var(--acc);border-color:var(--acc)}
+.msg{padding:6px 0;border-bottom:1px solid var(--line)}.msg:last-child{border:0}
+textarea{width:100%;min-height:110px;font-family:ui-monospace,monospace;font-size:12px}input[type=text]{width:100%}
+.login{max-width:420px;margin:12vh auto;text-align:center}.login input{margin:6px 0;width:100%}
+.prog{height:6px;background:var(--line);border-radius:4px;overflow:hidden;margin:4px 0 10px}.prog i{display:block;height:100%;background:var(--ok)}
+code{background:var(--bg);padding:1px 5px;border-radius:4px}
+</style></head><body>
+<div id="app"></div>
+<script>
+const $=(s,r=document)=>r.querySelector(s);
+function h(tag,attrs,...kids){const e=document.createElement(tag);for(const[k,v]of Object.entries(attrs||{})){if(k==='class')e.className=v;else if(k.startsWith('on'))e.addEventListener(k.slice(2),v);else e.setAttribute(k,v)}for(const c of kids.flat())if(c!=null&&c!==false)e.append(c.nodeType?c:document.createTextNode(String(c)));return e}
+let S={token:localStorage.knotsToken||'',slug:localStorage.knotsProject||'',me:null,board:null,overview:null,messages:[],assets:[],es:null};
+const api=async(m,p,b)=>{const r=await fetch('/api'+p,{method:m,headers:{'content-type':'application/json',authorization:'Bearer '+S.token},body:b?JSON.stringify(b):undefined});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j};
+const toast=m=>{const t=h('div',{style:'position:fixed;bottom:16px;right:16px;background:var(--panel);border:1px solid var(--line);padding:10px 14px;border-radius:8px;z-index:9'},m);document.body.append(t);setTimeout(()=>t.remove(),3500)};
+const guard=f=>async(...a)=>{try{await f(...a)}catch(e){toast(e.message)}};
+
+async function boot(){
+  if(!S.token)return login();
+  try{S.me=await api('GET','/me')}catch{S.token='';localStorage.removeItem('knotsToken');return login()}
+  if(!S.slug||!S.me.projects.find(p=>p.slug===S.slug))S.slug=S.me.projects[0]?.slug||'';
+  if(S.slug)await load();render();connect();
+}
+async function load(){const P='/projects/'+S.slug;[S.board,S.overview,S.messages,S.assets]=await Promise.all([api('GET',P+'/board'),api('GET',P),api('GET',P+'/messages'),api('GET',P+'/assets')])}
+function connect(){if(S.es)S.es.close();if(!S.slug)return;S.es=new EventSource(`/api/projects/${S.slug}/events?stream=1&token=${S.token}`);let t;S.es.onmessage=()=>{clearTimeout(t);t=setTimeout(async()=>{await load();render()},250)}}
+function login(){
+  const name=h('input',{placeholder:'pick a username',type:'text'}),tok=h('input',{placeholder:'or paste existing token',type:'text'});
+  $('#app').replaceChildren(h('div',{class:'login'},h('h1',{},'Knots'),h('p',{class:'mut'},'Keep every teammate’s coding agents in sync: who is doing what, who is blocked, where every bug and question should go.'),name,h('button',{onclick:guard(async()=>{const r=await api('POST','/signup',{name:name.value});S.token=r.token;localStorage.knotsToken=r.token;boot()})},'Create account'),h('p',{class:'mut'},'— or —'),tok,h('button',{class:'ghost',onclick:()=>{S.token=tok.value.trim();localStorage.knotsToken=S.token;boot()}},'Use token')));
+}
+function badge(t){return h('span',{class:'chip '+(t.state==='blocked'?'wait':t.state==='done'?'un':'')},t.state.replace('_',' '))}
+function taskCard(t){
+  return h('div',{class:'task '+t.state},
+    h('div',{class:'row'},h('b',{},t.key),h('span',{},t.title),h('span',{class:'sp'}),h('span',{class:'mut'},t.owner||'unassigned'),badge(t)),
+    t.blocked_by.length?h('div',{class:'row'},h('span',{class:'mut'},'waiting on'),...t.blocked_by.map(b=>h('span',{class:'chip wait'},`${b.key} · ${b.owner||'?'}${b.via!=='after'?' → '+b.via:''}`))):null,
+    t.blocked_reason?h('div',{class:'row mut'},'blocked: '+t.blocked_reason):null,
+    t.unblocks.length&&t.state!=='done'?h('div',{class:'row'},h('span',{class:'mut'},'unblocks'),...t.unblocks.map(b=>h('span',{class:'chip un'},`${b.key} · ${b.owner||'?'}`))):null,
+    h('div',{class:'row'},...['in_progress','review','done'].filter(s=>s!==t.status).map(s=>h('button',{class:'ghost',onclick:guard(async()=>{await api('PATCH',`/projects/${S.slug}/tasks/${t.key}`,{status:s});})},s.replace('_',' ')))));
+}
+function render(){
+  const b=S.board,o=S.overview;
+  const prdBox=h('textarea',{placeholder:'# My PRD\n\n## Phase 1: foundations\n- [schema] DB schema @priya paths:db/** produces:schema\n- [api] REST routes @sam after:schema needs:schema paths:src/api/**\n\n## Phase 2\n- [ui] Dashboard @lee needs:schema paths:web/**'});
+  const kind=h('select',{},...['bug','feature','question'].map(k=>h('option',{},k))),subj=h('input',{type:'text',placeholder:'what happened / what you need'}),path=h('input',{type:'text',placeholder:'optional file path (routes to its owner)'});
+  const assetKind=h('select',{},...['rule','skill','tool','file','setting'].map(k=>h('option',{},k))),aname=h('input',{type:'text',placeholder:'name (setting "policy" = JSON with protected globs)'}),acont=h('textarea',{placeholder:'content'});
+  const pct=b.summary.total?Math.round(100*b.summary.done/b.summary.total):0;
+  $('#app').replaceChildren(
+    h('header',{},h('b',{},'Knots'),
+      h('select',{onchange:async e=>{S.slug=e.target.value;localStorage.knotsProject=S.slug;await load();render();connect()}},...S.me.projects.map(p=>h('option',{value:p.slug,...(p.slug===S.slug?{selected:''}:{})},p.name))),
+      h('button',{class:'ghost',onclick:guard(async()=>{const n=prompt('Project name');if(!n)return;const p=await api('POST','/projects',{name:n});S.slug=p.slug;S.me=await api('GET','/me');await load();render();connect()})},'+ project'),
+      h('button',{class:'ghost',onclick:guard(async()=>{const r=await api('POST',`/projects/${S.slug}/invites`,{});toast('Invite code: '+r.code)})},'invite'),
+      h('span',{class:'sp'}),h('span',{class:'mut'},S.me.user.name),h('button',{class:'ghost',onclick:()=>{localStorage.removeItem('knotsToken');location.reload()}},'sign out')),
+    h('main',{},
+      h('div',{},
+        h('section',{},h('h2',{},'Board'),h('div',{class:'row mut'},`${b.summary.done}/${b.summary.total} done · ${b.summary.in_progress} in progress · ${b.summary.ready} ready · ${b.summary.blocked} blocked`),h('div',{class:'prog'},h('i',{style:`width:${pct}%`})),
+          b.phases.length?b.phases.map(ph=>h('div',{},h('h2',{style:'margin-top:12px'},'Phase '+ph.phase),...ph.tasks.map(taskCard))):h('p',{class:'mut'},'No tasks yet. Submit a PRD →')),
+        h('section',{},h('h2',{},'Messages & routing'),...(S.messages.length?S.messages.slice(0,25).map(m=>h('div',{class:'msg'},h('div',{class:'row'},h('span',{class:'chip k'},m.kind),h('b',{},m.subject),h('span',{class:'sp'}),h('span',{class:'mut'},'→ '+(m.to||'nobody')),h('span',{class:'chip'},m.status)),h('div',{class:'mut'},(m.route_reason||'')+(m.from_user?' · from '+m.from_user:'')))):[h('p',{class:'mut'},'Nothing yet.')]))),
+      h('div',{},
+        h('section',{},h('h2',{},'Submit PRD'),prdBox,h('div',{class:'row',style:'margin-top:6px'},h('button',{onclick:guard(async()=>{const r=await api('POST',`/projects/${S.slug}/prds`,{body:prdBox.value});toast(`${r.tasks.length} tasks created`+(r.notes.length?' — '+r.notes.join('; '):''));prdBox.value=''})},'Split into tasks'))),
+        h('section',{},h('h2',{},'Report / ask'),h('div',{class:'row'},kind,h('span',{class:'mut'},'routed to the responsible agent')),subj,path,h('div',{style:'margin-top:6px'},h('button',{onclick:guard(async()=>{const r=await api('POST',`/projects/${S.slug}/messages`,{kind:kind.value,subject:subj.value,body:subj.value,path:path.value||undefined});toast(`→ ${r.routed_to||'nobody'} (${r.reason})`);subj.value=''})},'Send'))),
+        h('section',{},h('h2',{},'Agents'),...o.agents.map(a=>h('div',{class:'row'},h('b',{},a.name),h('span',{class:'chip k'},a.kind),h('span',{class:'chip'},a.role),h('span',{class:'sp'}),h('span',{class:'mut'},a.last_seen&&Date.now()-a.last_seen<120000?'online':'idle'))),!o.agents.length?h('p',{class:'mut'},'Run knots init in a repo.'):null),
+        h('section',{},h('h2',{},'Live claims'),...(b.claims.length?b.claims.map(c=>h('div',{class:'row'},h('code',{},c.path),h('span',{class:'sp'}),h('span',{class:'mut'},c.agent))):[h('p',{class:'mut'},'No one is editing right now.')])),
+        h('section',{},h('h2',{},'Project config (rules · skills · tools · files)'),...S.assets.map(a=>h('div',{class:'row'},h('span',{class:'chip k'},a.kind),h('b',{},a.name),h('span',{class:'mut'},'v'+a.version))),assetKind,aname,acont,h('div',{style:'margin-top:6px'},h('button',{onclick:guard(async()=>{await api('PUT',`/projects/${S.slug}/assets/${assetKind.value}/${encodeURIComponent(aname.value)}`,{content:acont.value});toast('saved; teammates run `knots sync`')})},'Save')))
+      )));
+}
+boot();
+</script></body></html>

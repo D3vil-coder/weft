@@ -1,0 +1,29 @@
+{
+  "name": "knots-dev",
+  "version": "0.1.0",
+  "description": "Knots: neutral, project-based coordination layer for teams of coding agents (Claude Code, Codex, Hermes, Kilo, OpenCode, Ollama-hosted and more).",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "knots": "bin/knots.js"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test --test-force-exit --no-warnings test/*.test.ts",
+    "dev": "node --watch src/server.ts"
+  },
+  "files": [
+    "bin",
+    "src",
+    "web",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "node-pty": "^1.1.0",
+    "ws": "^8.23.4"
+  }
+}
