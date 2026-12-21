@@ -2,7 +2,7 @@
 // The PTY terminal stays available for the same worktree. Flags per CLI are best-effort and must be verified on a real install.
 import { checkpoint } from './safety.ts';
 import { EventEmitter } from 'node:events';
-import { spawn, execFile, type ChildProcess } from 'node:child_process';
+import { spawn, execFile, spawnSync as require_spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -74,7 +74,11 @@ export class Chat extends EventEmitter {
     });
     this.turns++; this.busy = false; this.emit('busy', false);
   }
-  stop() { this.proc?.kill(); }
+  stop() {
+    const p = this.proc; if (!p) return;
+    if (process.platform === 'win32' && p.pid) { try { require_spawnSync('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); return; } catch {} }
+    p.kill();
+  }
 
   /** "!cmd" in the composer: run a shell command in the worktree and show the output in the chat. */
   shell(cmd: string) {

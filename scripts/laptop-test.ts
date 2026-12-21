@@ -15,7 +15,7 @@ import { CATALOG, resolveBinary } from '../src/harness/catalog.ts';
 import { stripAnsi } from '../src/harness/state.ts';
 import { ptyAvailable } from '../src/harness/term.ts';
 import { skillTarget } from '../src/harness/skill.ts';
-import type { Session } from '../src/harness/session.ts';
+import { killAllSessions, type Session } from '../src/harness/session.ts';
 
 installCrashGuards(m => console.error(m));
 const argv = process.argv.slice(2);
@@ -48,8 +48,24 @@ function finish(why: string) {
   if (summarized) return; summarized = true; report.finished = new Date().toISOString(); report.ended = why; save();
   console.log(`\nSummary (${why}):\n` + (report.summary.length ? report.summary.join('\n') : 'no agent finished a step') + `\nReport: ${OUT}`);
 }
-process.on('SIGINT', () => { finish('interrupted'); process.exit(130); });
-process.on('exit', () => finish('exit'));
+/** End every agent this run started: on Windows the whole process tree, then sweep anything still running
+ *  from this run's temp folders (matched by command line, so the person's other node.exe processes are untouched). */
+let cleaned = false;
+function cleanup() {
+  if (cleaned) return; cleaned = true;
+  killAllSessions();
+  if (process.platform === 'win32') {
+    const ps = (cmd: string) => { try { return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+    const left = ps(`$p = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*weft-lt-*' -and $_.ProcessId -ne ${process.pid} }; $p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ($p | Measure-Object).Count`);
+    report.cleanup = { sweptByTempPath: Number(left) || 0 };
+    report.cleanup.nodeAfter = Number(ps(`(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Measure-Object).Count`)) || 0;
+    report.cleanup.nodeBefore = nodeBefore;
+  }
+}
+const nodeBefore = process.platform === 'win32' ? (() => { try { return Number(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Measure-Object).Count`], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()) || 0; } catch { return 0; } })() : 0;
+const stopAll = (why: string, code: number) => { cleanup(); finish(why); process.exit(code); };
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP'] as const) process.on(sig, () => stopAll('interrupted', 130));
+process.on('exit', () => { cleanup(); finish('exit'); });
 
 /** Wait for cond; answer dialogs by asking the person at this console. */
 async function until(s: Session, cond: () => boolean, ms: number, log: string[]) {
@@ -169,5 +185,7 @@ console.log(`Weft laptop test: ${AGENTS.join(', ')}${TEAM ? ' + team ' + TEAM : 
 if (!INTERACTIVE) console.log('No console attached (stdin is not a terminal): agent dialogs will be recorded, not answered, and that agent will stop. To answer them, run this in a normal terminal window.');
 for (const k of AGENTS) { console.log(`\n== ${k}`); await testAgent(k); }
 if (TEAM) { console.log(`\n== team flow ${TEAM}`); await testTeam(TEAM.split(',').map(s => s.trim()).slice(0, 2)); }
+cleanup();
+if (report.cleanup) console.log(`Cleanup: node.exe before ${report.cleanup.nodeBefore}, after ${report.cleanup.nodeAfter}, swept from temp folders ${report.cleanup.sweptByTempPath}`);
 finish('done');
 rl?.close(); process.exit(0);

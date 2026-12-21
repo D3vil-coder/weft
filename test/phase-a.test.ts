@@ -224,3 +224,13 @@ test('crash guards keep the process alive and log the error', () => {
   assert.match(r.stdout, /alive 2/);
   assert.equal(r.status, 0);
 });
+
+test('cleanup: every live session is tracked and killAllSessions ends them (Ctrl+C, crash, stopped run)', async () => {
+  const { liveSessions, killAllSessions } = await import('../src/harness/session.ts');
+  const a = new Session({ id: 'k1', name: 'k1', kind: 'opencode', cwd: tmpdir(), branch: '', repo: '', file: process.execPath, args: [FLAKY], backend: 'pipe' });
+  const b = new Session({ id: 'k2', name: 'k2', kind: 'opencode', cwd: tmpdir(), branch: '', repo: '', file: process.execPath, args: [FLAKY], backend: 'pipe' });
+  assert.ok(liveSessions.has(a) && liveSessions.has(b));
+  killAllSessions();
+  await waitFor(() => a.exited !== undefined && b.exited !== undefined, 5000, 'both exited');
+  assert.equal(liveSessions.size, 0);
+});

@@ -8,6 +8,9 @@ import { chunksFor, needleOf, squash, PASTE_MARKER, profileFor, type VendorProfi
 export interface Injection { id: string; text: string; kind: string; meta?: any; }
 const MAX_BUF = 400_000;
 export const MAX_TRIES = 3;
+/** Every live agent process in this Node process, so any exit path (Ctrl+C, crash, a stopped test) can end them all. */
+export const liveSessions = new Set<Session>();
+export function killAllSessions() { for (const s of [...liveSessions]) { try { s.kill(); } catch {} liveSessions.delete(s); } }
 
 interface Pending { inj: Injection; at: number; tries: number; needle: string; since: string; submittedAt: number; rxAtSubmit: number; echoed: boolean; resubmitted: boolean; }
 
@@ -61,12 +64,13 @@ export class Session extends EventEmitter {
       if (this.ready === false && this.profile.ready.some(re => re.test(stripAnsi(this.tail).slice(-2000)))) { this.ready = true; this.readyAt = Date.now(); this.emit('ready'); }
       this.emit('data', d);
     });
-    this.term.onExit(e => { this.exited = e.exitCode; this.emit('exit', e.exitCode); });
+    liveSessions.add(this);
+    this.term.onExit(e => { this.exited = e.exitCode; liveSessions.delete(this); this.emit('exit', e.exitCode); });
   }
   get backend() { return this.term.backend; }
   write(d: string) { if (this.exited === undefined) this.term.write(d); }
   resize(c: number, r: number) { try { if (this.exited === undefined && c > 0 && r > 0) this.term.resize(c, r); } catch {} }
-  kill() { this.term.kill(); }
+  kill() { this.term.kill(); liveSessions.delete(this); }
 
   /** Read .knots/state.json written by vendor hooks; only states newer than this session's start count. */
   readHook() {

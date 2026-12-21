@@ -69,7 +69,10 @@ async function main() {
     const url = `http://127.0.0.1:${port}/#k=${srv.key}`;
     say(`Knots is running. Open ${url}\n(the key in the URL protects your local sessions; keep it private)`);
     if (!flags['no-open']) { try { const { spawn } = await import('node:child_process'); const o = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]]; spawn(o[0] as string, o[1] as string[], { stdio: 'ignore', detached: true }).unref(); } catch {} }
-    process.on('SIGINT', () => { h.stop(); process.exit(0); }); await new Promise(() => {}); return;
+    const end = () => { h.stop(); process.exit(0); };
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP'] as const) process.on(sig, end);
+    process.on('exit', () => { try { h.stop(); } catch {} });
+    await new Promise(() => {}); return;
   }
 
   const cfg = loadCfg();

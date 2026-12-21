@@ -54,7 +54,11 @@ function pipeTerm(o: TermOpts): Term {
     backend: 'pipe', pid: cp.pid ?? -1,
     write: d => { try { cp.stdin?.write(d); } catch {} },
     resize: () => {},
-    kill: () => { try { cp.kill(); } catch {} },
+    kill: () => {
+      // Windows: cp.kill() ends only the direct child (often cmd.exe for .cmd shims) and leaves node.exe behind
+      if (process.platform === 'win32' && cp.pid) { try { spawnSync('taskkill', ['/pid', String(cp.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} return; }
+      try { cp.kill(); } catch {}
+    },
     onData: cb => { dataCbs.push(cb); }, onExit: cb => { exitCbs.push(cb); },
   };
 }
