@@ -1,0 +1,149 @@
+// Weft Phase A laptop test: drives the real agent CLIs installed on this machine through the harness and writes
+// weft-laptop-report.json. One pass, fixed steps, no network except each agent's own model calls.
+//   node scripts/laptop-test.ts                       # all of claude, codex, opencode, kilo, hermes that are installed
+//   node scripts/laptop-test.ts --agents claude,opencode --timeout 240
+//   node scripts/laptop-test.ts --team claude,opencode  # also the two-agent relay flow (brief, commit, unblock)
+// When an agent shows a dialog (trust this folder, allow a file write), the script asks YOU here; Enter answers yes.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import type { AddressInfo } from 'node:net';
+import { Harness, installCrashGuards } from '../src/harness/harness.ts';
+import { CATALOG, resolveBinary } from '../src/harness/catalog.ts';
+import { stripAnsi } from '../src/harness/state.ts';
+import { ptyAvailable } from '../src/harness/term.ts';
+import { skillTarget } from '../src/harness/skill.ts';
+import type { Session } from '../src/harness/session.ts';
+
+installCrashGuards(m => console.error(m));
+const argv = process.argv.slice(2);
+const opt = (k: string, d = '') => { const i = argv.indexOf('--' + k); return i >= 0 ? (argv[i + 1] || '') : d; };
+const AGENTS = opt('agents', 'claude,codex,opencode,kilo,hermes').split(',').map(s => s.trim()).filter(Boolean);
+const TIMEOUT = +(opt('timeout', '240')) * 1000;
+const TEAM = opt('team', '');
+const OUT = path.resolve(opt('out', 'weft-laptop-report.json'));
+const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.email=weft@test', '-c', 'user.name=weft-test', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+function mkRepo(tag: string) { const d = mkdtempSync(path.join(tmpdir(), `weft-lt-${tag}-`)); const r = path.join(d, 'app'); mkdirSync(r); git(r, 'init', '-q', '-b', 'main'); writeFileSync(path.join(r, 'README.md'), '# weft laptop test\n'); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'init'); return r; }
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+const ask = (q: string) => new Promise<string>(res => rl.question(q, a => res(a.trim())));
+const tailOf = (s: Session, n = 25) => stripAnsi(s.buffer).split('\n').map(l => l.trimEnd()).filter(l => l.trim()).slice(-n);
+
+const TASK1 = 'Create a file named weft-check.txt in the current folder containing exactly the text phase-a-ok on one line. Do nothing else, then stop and wait.';
+const TASK2 = 'Append a second line with exactly the text second-ok to weft-check.txt. Do nothing else, then stop and wait.';
+
+interface Step { name: string; ok: boolean; ms?: number; note?: string; }
+const report: any = { started: new Date().toISOString(), platform: process.platform, node: process.version, pty: ptyAvailable(), agents: [] as any[], team: null as any };
+
+/** Wait for cond; answer dialogs by asking the person at this console. */
+async function until(s: Session, cond: () => boolean, ms: number, log: string[]) {
+  const t0 = Date.now(); let askedFor = '';
+  while (Date.now() - t0 < ms) {
+    if (cond()) return true;
+    if (s.exited !== undefined) { log.push(`agent exited with code ${s.exited}`); return false; }
+    if (s.state === 'needs-you' && s.stateDetail !== askedFor && !/could not deliver/.test(s.stateDetail || '')) {
+      askedFor = s.stateDetail || '';
+      console.log(`\n--- ${s.kind} is asking you. Last lines on its screen:\n${tailOf(s, 12).join('\n')}\n---`);
+      const a = await ask(`Answer for ${s.kind}: Enter = yes/confirm, "2" = pick option 2, "esc" = cancel, "skip" = stop this agent: `);
+      log.push(`dialog answered (${a || 'enter'}): ${askedFor.slice(0, 80)}`);
+      if (a === 'skip') return false;
+      s.write(a === 'esc' ? '\x1b' : a === '2' ? '2' : '\r');
+      await sleep(1500);
+    }
+    await sleep(250);
+  }
+  return false;
+}
+
+async function testAgent(kind: string) {
+  const r: any = { kind, steps: [] as Step[], log: [] as string[] };
+  report.agents.push(r);
+  const bin = CATALOG[kind] && resolveBinary(CATALOG[kind].cmd);
+  if (!bin) { r.steps.push({ name: 'installed', ok: false, note: 'not on PATH' }); return; }
+  r.binary = bin;
+  try { r.version = execFileSync(bin.endsWith('.cmd') ? 'cmd.exe' : bin, bin.endsWith('.cmd') ? ['/c', bin, '--version'] : ['--version'], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }).trim().split('\n')[0].slice(0, 80); } catch { r.version = 'unknown'; }
+  const repo = mkRepo(kind);
+  const h = new Harness({ server: '', token: '', project: '', repos: [repo], outboxFile: path.join(path.dirname(repo), 'ob.json') });
+  h.on('log', (m: string) => r.log.push(m));
+  await h.start();
+  const t0 = Date.now(); const step = (name: string, ok: boolean, note?: string) => { r.steps.push({ name, ok, ms: Date.now() - t0, note }); console.log(`  ${ok ? 'PASS' : 'FAIL'} ${kind}: ${name}${note ? ' (' + note + ')' : ''}`); return ok; };
+  let s: Session | undefined;
+  try {
+    s = await h.spawn({ kind, repo, slice: 'weft-test', prompt: TASK1 });
+    const file = path.join(s.cwd, 'weft-check.txt');
+    r.worktree = s.cwd; r.backend = s.backend;
+    const st: string[] = []; let last = ''; const watch = setInterval(() => { if (s!.state !== last) { last = s!.state; st.push(`${Date.now() - t0}ms ${last}${s!.stateDetail ? ' (' + s!.stateDetail.slice(0, 60) + ')' : ''}`); } }, 200);
+    r.states = st;
+    const sk = skillTarget(kind); step('weft.md skill compiled', !!sk && existsSync(path.join(s.cwd, sk)), sk || 'no target file');
+    if (kind === 'claude') step('Claude state hooks written', existsSync(path.join(s.cwd, '.claude', 'settings.local.json')));
+    const ready = await until(s, () => s!.ready === true || s!.state === 'idle', 60000, r.log);
+    step('booted (ready text or idle)', ready, s.ready === undefined ? 'no ready signal for this vendor' : `ready=${s.ready}`);
+    const d1 = await until(s, () => s!.delivered >= 1, TIMEOUT, r.log);
+    step('task 1 delivered (confirmed)', d1, `injected ${s.injected}, failed ${s.failedInjections.length}`);
+    const f1 = d1 && await until(s, () => existsSync(file) && /phase-a-ok/.test(readFileSync(file, 'utf8')), TIMEOUT, r.log);
+    step('task 1 done: file written', !!f1);
+    const i1 = f1 && await until(s, () => s!.state === 'idle', 90000, r.log);
+    step('back to idle after task 1', !!i1, s.stateDetail);
+    if (i1) {
+      h.inject(s.id, TASK2, 'message');
+      const d2 = await until(s, () => s!.delivered >= 2, TIMEOUT, r.log);
+      step('follow-up message delivered', d2);
+      const f2 = d2 && await until(s, () => /second-ok/.test(readFileSync(file, 'utf8')), TIMEOUT, r.log);
+      step('follow-up done: file appended', !!f2);
+    }
+    if (profileHasHook(kind)) step('turn-state hook fired', existsSync(path.join(s.cwd, '.knots', 'state.json')), existsSync(path.join(s.cwd, '.knots', 'state.json')) ? readFileSync(path.join(s.cwd, '.knots', 'state.json'), 'utf8').slice(0, 120) : 'no .knots/state.json: hooks/notify did not run, terminal patterns were used');
+    clearInterval(watch);
+  } catch (e: any) { step('no crash', false, e.message); }
+  finally {
+    if (s) { r.screenTail = tailOf(s, 30); h.kill(s.id); }
+    h.stop(); await sleep(800);
+  }
+}
+const profileHasHook = (k: string) => k === 'claude' || k === 'codex';
+
+/** Two agents, one relay: A builds the schema and commits, the lead (this script) marks it done, B is unblocked. */
+async function testTeam(kinds: string[]) {
+  const [ka, kb] = kinds; const t: any = { agents: kinds, steps: [] as Step[], log: [] as string[] }; report.team = t;
+  const t0 = Date.now(); const step = (name: string, ok: boolean, note?: string) => { t.steps.push({ name, ok, ms: Date.now() - t0, note }); console.log(`  ${ok ? 'PASS' : 'FAIL'} team: ${name}${note ? ' (' + note + ')' : ''}`); return ok; };
+  const { openDb } = await import('../src/db.ts'); const { Core } = await import('../src/core.ts'); const { createServer } = await import('../src/server.ts');
+  const srv = createServer(new Core(openDb(':memory:'))); await new Promise<void>(r => srv.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  const call = async (tok: string, m: string, p: string, b?: any) => { const r = await fetch(url + '/api' + p, { method: m, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + tok }, body: b ? JSON.stringify(b) : undefined }); return await r.json() as any; };
+  const tok = (await call('', 'POST', '/signup', { name: 'lead' })).token;
+  await call(tok, 'POST', '/projects', { name: 'Laptop Test' });
+  await call(tok, 'POST', '/projects/laptop-test/prds', { body: '# Test\n## Phase 1\n- [schema] Write db/schema.sql with one table named orders (id, total). Commit it when done. @lead paths:db/** produces:schema\n## Phase 2\n- [api] Write api/orders.txt listing the columns of the orders table from db/schema.sql. Commit it when done. @lead needs:schema paths:api/**\n' });
+  const h = new Harness({ server: url, token: tok, project: 'laptop-test', repos: [], outboxFile: path.join(tmpdir(), `weft-team-ob-${Date.now()}.json`) });
+  h.on('log', (m: string) => t.log.push(m)); await h.start();
+  const repo = mkRepo('team');
+  let a: Session | undefined, b: Session | undefined;
+  try {
+    a = await h.spawn({ kind: ka, repo, slice: 'schema', task: 'schema' });
+    b = await h.spawn({ kind: kb, repo, slice: 'api', task: 'api' });
+    const both = await until(a, () => a!.delivered >= 1, TIMEOUT, t.log) && await until(b, () => b!.delivered >= 1, TIMEOUT, t.log);
+    step('both briefs delivered', !!both);
+    const board = async () => (await call(tok, 'GET', '/projects/laptop-test/board')).tasks;
+    let review = false; const tw = Date.now();
+    while (!review && Date.now() - tw < TIMEOUT) { if (a.state === 'needs-you') await until(a, () => false, 1, t.log); review = (await board()).find((x: any) => x.key === 'schema')?.status === 'review'; await sleep(1000); }
+    step(`${ka} committed the schema (task moved to review)`, review);
+    if (review) {
+      await call(tok, 'PATCH', '/projects/laptop-test/tasks/schema', { status: 'done' });
+      const unb = await until(b, () => /unblocked|schema/i.test(stripAnsi(b!.buffer).slice(-20000)) && b!.delivered >= 2, TIMEOUT, t.log);
+      step(`${kb} received the unblock message`, unb);
+      let done = false; const tw2 = Date.now();
+      while (!done && Date.now() - tw2 < TIMEOUT) { if (b.state === 'needs-you') await until(b, () => false, 1, t.log); done = existsSync(path.join(b.cwd, 'api', 'orders.txt')); await sleep(1000); }
+      step(`${kb} built on the schema`, done);
+    }
+  } catch (e: any) { step('no crash', false, e.message); }
+  finally { for (const s of [a, b]) if (s) { t[s.kind + 'Tail'] = tailOf(s, 20); h.kill(s.id); } h.stop(); srv.close(); }
+}
+
+console.log(`Weft laptop test: ${AGENTS.join(', ')}${TEAM ? ' + team ' + TEAM : ''}. Terminal backend: ${ptyAvailable() ? 'node-pty' : 'PIPES (node-pty missing: run npm ci first)'}`);
+for (const k of AGENTS) { console.log(`\n== ${k}`); await testAgent(k); }
+if (TEAM) { console.log(`\n== team flow ${TEAM}`); await testTeam(TEAM.split(',').map(s => s.trim()).slice(0, 2)); }
+report.finished = new Date().toISOString();
+report.summary = report.agents.map((a: any) => `${a.kind}: ${a.steps.filter((s: Step) => s.ok).length}/${a.steps.length} passed`).concat(report.team ? [`team: ${report.team.steps.filter((s: Step) => s.ok).length}/${report.team.steps.length} passed`] : []);
+writeFileSync(OUT, JSON.stringify(report, null, 2));
+console.log('\n' + report.summary.join('\n') + `\nReport: ${OUT}`);
+rl.close(); process.exit(0);
