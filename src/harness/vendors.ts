@@ -82,7 +82,8 @@ export const VENDORS: Record<string, VendorProfile> = {
     input: 'paste', submit: '\r', submitDelayMs: 300, confirmMs: 7000, hookState: true,
     ready: [/send a message/i, /context left/i, /▌/, /›\s*$/m],
     // TOML literal strings avoid escaping Windows backslashes. verify: quoting through cmd.exe when codex is a .cmd shim.
-    launchArgs: o => ['-c', `notify=['${o.node}','${o.hook}','codex','turn']`],
+    // skip the startup update check: its "Update now / Skip" dialog would stop an unattended agent (a run-only override, user config untouched)
+    launchArgs: o => ['-c', 'check_for_update_on_startup=false', '-c', `notify=['${o.node}','${o.hook}','codex','turn']`],
     notes: 'notify = agent-turn-complete -> idle (verify). Trust prompt still shows on first run: answer it in the terminal.',
   },
   opencode: {

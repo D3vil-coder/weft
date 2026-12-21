@@ -38,7 +38,7 @@ test('vendor profiles: paste vs typed input, ready gating, echo fingerprint surv
   const t = chunksFor(profileFor('kilo'), text); assert.ok(t.length > 1 && t.every(c => c.length <= 64 && !/[\r\n]/.test(c)));
   assert.ok(squash('│ line one line t\n│ wo that is long enough │').includes(needleOf(text)));
   const args = profileFor('codex').launchArgs!({ node: 'C:\\node.exe', hook: 'C:\\w\\state-hook.ts' });
-  assert.deepEqual(args, ['-c', "notify=['C:\\node.exe','C:\\w\\state-hook.ts','codex','turn']"]);
+  assert.deepEqual(args, ['-c', 'check_for_update_on_startup=false', '-c', "notify=['C:\\node.exe','C:\\w\\state-hook.ts','codex','turn']"]);
 });
 
 test('state detection: hooks win over terminal guesses, dialogs win over hooks, no idle before the agent is ready', () => {

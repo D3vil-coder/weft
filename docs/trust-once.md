@@ -4,14 +4,17 @@ Claude Code and Codex ask "do you trust this folder?" the first time they open a
 
 Root on this PC: `C:\Ansh\AI\KNOTS\weft-work` (set `WEFT_WORK_ROOT` to use another folder).
 
-## Steps (one time, in a normal terminal window)
+## Quickest way
+In a normal PowerShell window: `powershell -ExecutionPolicy Bypass -File scripts\trust-once.ps1`. It opens Claude Code in the root and in each slot, then Codex in each slot; you answer each trust question and exit the CLI to move on. Nothing is answered for you.
+
+## Steps by hand (one time, in a normal terminal window)
 1. Create the folders:
    `mkdir C:\Ansh\AI\KNOTS\weft-work\slot-1, C:\Ansh\AI\KNOTS\weft-work\slot-2, C:\Ansh\AI\KNOTS\weft-work\slot-3, C:\Ansh\AI\KNOTS\weft-work\slot-4, C:\Ansh\AI\KNOTS\weft-work\slot-5` (PowerShell)
 2. Claude Code, once at the root:
    `cd C:\Ansh\AI\KNOTS\weft-work`, run `claude`, choose "Yes, I trust this folder", then type `/exit`.
-   Claude Code treats a trusted parent folder as trusted for the folders inside it, and Weft puts no settings files in the slots (its hooks are passed with `--settings` from `weft-work\.weft`), so the slots should not ask again.
+   Then do the same once in each of `slot-1` to `slot-5`. A laptop run on 21 Dec showed that trusting only the root did not stop Claude asking in a slot, so trust each slot too.
 3. Codex, once per slot (Codex trusts each project folder by its exact path):
-   for each of `slot-1` to `slot-5`: `cd C:\Ansh\AI\KNOTS\weft-work\slot-N`, run `codex`, choose "Trust and continue", then exit with Ctrl+C twice. If Codex offers "Update now", pick the option to skip; an update mid-run stops the test.
+   for each of `slot-1` to `slot-5`: `cd C:\Ansh\AI\KNOTS\weft-work\slot-N`, run `codex`, choose "Trust and continue", then exit with Ctrl+C twice. Weft starts Codex with its startup update check off, so the "Update now" question no longer stops a run.
 4. OpenCode, Kilo and Hermes do not ask about folder trust.
 
 ## What Weft does with the slots

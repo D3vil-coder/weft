@@ -4,7 +4,7 @@
 //   node scripts/laptop-test.ts --agents claude,opencode --timeout 240
 //   node scripts/laptop-test.ts --team claude,opencode  # also the two-agent relay flow (brief, commit, unblock)
 // When an agent shows a dialog (trust this folder, allow a file write), the script asks YOU here; Enter answers yes.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,6 +31,9 @@ process.env.WEFT_WORK_ROOT = ROOT;
 const RUN = path.join(ROOT, '.runs', new Date().toISOString().replace(/[:.]/g, '-'));
 const runRepos: string[] = [];
 const TIMEOUT = +(opt('timeout', '240')) * 1000;
+// hard cap per agent, so one CLI that never answers cannot stall the whole run
+const AGENT_CAP = +(opt('agent-timeout', '300')) * 1000;
+let deadline = Infinity;
 // Dialogs (trust folder, update now, allow a write) are only ever answered by a person at this console.
 const INTERACTIVE = !!process.stdin.isTTY && !argv.includes('--no-prompt');
 const OUT = path.resolve(opt('out', 'weft-laptop-report.json'));
@@ -47,7 +50,8 @@ const TASK2 = 'Append a second line with exactly the text second-ok to weft-chec
 
 interface Step { name: string; ok: boolean; ms?: number; note?: string; }
 const report: any = { started: new Date().toISOString(), platform: process.platform, node: process.version, pty: ptyAvailable(), interactive: INTERACTIVE, args: argv, agents: [] as any[], team: null as any };
-const summary = () => report.agents.map((a: any) => `${a.kind}: ${a.steps.filter((s: Step) => s.ok).length}/${a.steps.length} passed${a.stoppedAt ? ' (stopped: ' + a.stoppedAt + ')' : ''}`).concat(report.team && !report.team.skipped ? [`team: ${report.team.steps.filter((s: Step) => s.ok).length}/${report.team.steps.length} passed`] : []);
+const summary = () => report.agents.map((a: any) => `${a.kind}: ${a.steps.filter((s: Step) => s.ok).length}/${a.steps.length} passed${a.stoppedAt ? ' (stopped: ' + a.stoppedAt + ')' : ''}`)
+  .concat([!report.team ? 'team: not run yet' : report.team.skipped ? `team: skipped (${report.team.reason})` : `team: ${report.team.steps.filter((s: Step) => s.ok).length}/${report.team.steps.length} passed${report.team.stoppedAt ? ' (stopped: ' + report.team.stoppedAt + ')' : ''}`]);
 /** The report is rewritten after every step, so an interrupted run still leaves everything it learned. */
 function save() { report.summary = summary(); report.updated = new Date().toISOString(); try { writeFileSync(OUT, JSON.stringify(report, null, 2)); } catch {} }
 let summarized = false;
@@ -93,6 +97,7 @@ async function until(s: Session, cond: () => boolean, ms: number, log: string[])
   const t0 = Date.now(); let askedFor = '';
   while (Date.now() - t0 < ms) {
     if (cond()) return true;
+    if (Date.now() > deadline) { log.push(`agent time limit reached (${AGENT_CAP / 1000} s)`); (s as any).__stoppedAt = `time limit ${AGENT_CAP / 1000} s`; return false; }
     if (s.exited !== undefined) { log.push(`agent exited with code ${s.exited}`); return false; }
     if (s.state === 'needs-you' && s.stateDetail !== askedFor && !/could not deliver/.test(s.stateDetail || '')) {
       askedFor = s.stateDetail || '';
@@ -120,7 +125,8 @@ async function testAgent(kind: string) {
   const bin = CATALOG[kind] && resolveBinary(CATALOG[kind].cmd);
   if (!bin) { r.steps.push({ name: 'installed', ok: false, note: 'not on PATH' }); return; }
   r.binary = bin;
-  try { r.version = execFileSync(bin.endsWith('.cmd') ? 'cmd.exe' : bin, bin.endsWith('.cmd') ? ['/c', bin, '--version'] : ['--version'], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }).trim().split('\n')[0].slice(0, 80); } catch { r.version = 'unknown'; }
+  r.version = await versionOf(bin);
+  deadline = Date.now() + AGENT_CAP;
   const repo = mkRepo(kind);
   const h = new Harness({ server: '', token: '', project: '', repos: [repo], outboxFile: path.join(path.dirname(repo), 'ob.json'), workRoot: ROOT });
   h.on('log', (m: string) => r.log.push(m));
@@ -165,10 +171,25 @@ async function testAgent(kind: string) {
   }
 }
 const profileHasHook = (k: string) => k === 'claude' || k === 'codex';
+/** `<cli> --version` with an 8 s cap. Some CLIs open their full UI instead and never exit; on Windows the
+ *  grandchild keeps the pipe open, so a sync call would hang the run (what happened with kilo). */
+function versionOf(bin: string): Promise<string> {
+  return new Promise(res => {
+    const win = /\.(cmd|bat)$/i.test(bin);
+    let out = '', done = false;
+    const p = spawn(win ? 'cmd.exe' : bin, win ? ['/c', bin, '--version'] : ['--version'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    const end = (v: string) => { if (done) return; done = true; clearTimeout(t); if (p.exitCode === null && p.pid) { if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); else p.kill('SIGKILL'); } res(v); };
+    const t = setTimeout(() => end((out.trim().split('\n')[0] || 'unknown (no answer in 8 s)').slice(0, 80)), 8000);
+    p.stdout?.on('data', d => { out += d; if (out.includes('\n')) end(out.trim().split('\n')[0].slice(0, 80)); });
+    p.on('error', () => end('unknown'));
+    p.on('exit', () => end((out.trim().split('\n')[0] || 'unknown').slice(0, 80)));
+  });
+}
 
 /** Two agents, one relay: A builds the schema and commits, the lead (this script) marks it done, B is unblocked. */
 async function testTeam(kinds: string[]) {
   const [ka, kb] = kinds; const t: any = { agents: kinds, steps: [] as Step[], log: [] as string[] }; report.team = t;
+  deadline = Date.now() + 2 * AGENT_CAP;
   const t0 = Date.now(); const step = (name: string, ok: boolean, note?: string) => { t.steps.push({ name, ok, ms: Date.now() - t0, note }); save(); console.log(`  ${ok ? 'PASS' : 'FAIL'} team: ${name}${note ? ' (' + note + ')' : ''}`); return ok; };
   const { openDb } = await import('../src/db.ts'); const { Core } = await import('../src/core.ts'); const { createServer } = await import('../src/server.ts');
   const srv = createServer(new Core(openDb(':memory:'))); await new Promise<void>(r => srv.listen(0, '127.0.0.1', r));
@@ -199,7 +220,7 @@ async function testTeam(kinds: string[]) {
       step(`${kb} built on the schema`, done);
     }
   } catch (e: any) { step('no crash', false, String(e?.stack || e?.message || e).split('\n').slice(0, 3).join(' | ')); }
-  finally { for (const s of [a, b]) if (s) { t[s.kind + 'Tail'] = tailOf(s, 20); h.kill(s.id); } h.stop(); srv.close(); }
+  finally { for (const s of [a, b]) if (s) { t[s.kind + 'Tail'] = tailOf(s, 20); if ((s as any).__stoppedAt) t.stoppedAt = `${s.kind}: ${(s as any).__stoppedAt}`; h.kill(s.id); } h.stop(); srv.close(); save(); }
 }
 
 ensureSlots(ROOT, 5);
@@ -211,7 +232,7 @@ for (const k of AGENTS) { console.log(`\n== ${k}`); await testAgent(k); }
 const passed = report.agents.filter((a: any) => a.steps.length && a.steps.every((s: Step) => s.ok)).map((a: any) => a.kind);
 const pair = TEAM ? TEAM.split(',').map(s => s.trim()).slice(0, 2) : passed.slice(0, 2);
 if (pair.length === 2) { console.log(`\n== team flow ${pair.join(',')}`); await testTeam(pair); }
-else { console.log(`\n== team flow skipped: needs two agents that passed every solo step (passed: ${passed.join(', ') || 'none'})`); report.team = { skipped: true, passed }; save(); }
+else { const reason = `needs two agents that passed every solo step; passed: ${passed.join(', ') || 'none'}`; console.log(`\n== team flow skipped: ${reason}`); report.team = { skipped: true, reason, passed }; save(); }
 cleanup();
 if (report.cleanup) console.log(`Cleanup: node.exe before ${report.cleanup.nodeBefore}, after ${report.cleanup.nodeAfter}, swept from temp folders ${report.cleanup.sweptByTempPath}`);
 finish('done');
